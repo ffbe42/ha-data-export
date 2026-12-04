@@ -3,7 +3,7 @@
 A Home Assistant app that is meant to write a fixed, filtered export to a network share, so that the data can be analysed on another computer. So far there is only the test app.
 
 ## Test app "HA Data Export Test" (stages 1 and 2)
-Folder `ha_data_export_test/`. It runs once and exits: it reads Home Assistant (stage 1) and writes a small test file to a network share (stage 2, since 0.2.0, not yet tested in Home Assistant). The app log contains only counts, version numbers, yes/no, file system types and error types, no names, IDs or contents.
+Folder `ha_data_export_test/`. It runs once and exits: it reads Home Assistant (stage 1) and writes a small test file to a network share (stage 2, since 0.2.0). The app log contains only counts, version numbers, yes/no, file system types and error types, no names, IDs or contents.
 
 | Reads | How |
 |---|---|
@@ -34,8 +34,9 @@ Only versions with a successful run are listed here.
 |---|---|---|---|---|---|---|
 | Test app 0.1.0 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
 | Test app 0.1.1 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
+| Test app 0.2.0 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
 
-Tested: installation from the repository URL, image build, update to 0.1.1 and runs with all checks passed. The MQTT broker version is not read by the app.
+Tested: installation from the repository URL, image build, updates and runs with all checks passed. With 0.2.0 also: nothing written while the network storage was missing, and with a CIFS network storage the test file written, then replaced, and read with a read-only user from another computer. Not tested: a share that becomes unreachable, replacing the file while it is being read, NFS. The versions of the MQTT broker and of the file server are not read by the app.
 
 ## Installing, updating and removing the test app
 - **Install:** in the Home Assistant app store, add `https://github.com/ffbe42/ha-data-export` as a repository, install "HA Data Export Test", start it once and read its log. Afterwards it shows as stopped; that is expected.
