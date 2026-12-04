@@ -82,8 +82,9 @@ Only versions with a successful run are listed here.
 | Test app 0.1.1 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
 | Test app 0.2.0 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
 | Export app 0.1.0 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
+| Export app 0.1.1 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
 
-With export app 0.1.0: installed, one complete export written to a CIFS network storage and read from another computer. The Zigbee2MQTT group scenes came without lights, and Hue scenes had no source; 0.1.1 changes both and has not run in Home Assistant yet.
+With export app 0.1.0: installed, one complete export written to a CIFS network storage and read from another computer. The Zigbee2MQTT group scenes came without lights, and Hue scenes had no source. With 0.1.1: updated, a complete export, Zigbee2MQTT group scenes and Hue scenes with their lights, and a second file beside the first. Not tested: starting from an automation, removing old exports, a share that becomes unreachable.
 
 Test app tested: installation from the repository URL, image build, updates and runs with all checks passed. With 0.2.0 also: nothing written while the network storage was missing, and with a CIFS network storage the test file written, then replaced, and read with a read-only user from another computer. Not tested: a share that becomes unreachable, replacing the file while it is being read, NFS. The versions of the MQTT broker and of the file server are not read by the app.
 
