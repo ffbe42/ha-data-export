@@ -1,0 +1,31 @@
+name: HA Data Export
+version: "0.1.0"
+slug: ha_data_export
+description: Writes a filtered inventory of Home Assistant (devices, entities, groups, scenes) as JSON to a network share. Runs once per start.
+arch:
+  - amd64
+  - aarch64
+homeassistant: "2026.11.3"
+startup: once
+boot: manual_only
+init: false
+homeassistant_api: true
+services:
+  - mqtt:want
+map:
+  - type: share
+    read_only: false
+options:
+  redact_names: []
+  exclude_integrations: []
+  z2m_base_topic: zigbee2mqtt
+  share_folder: ha_data_export
+  keep_files: 14
+schema:
+  redact_names:
+    - str
+  exclude_integrations:
+    - str
+  z2m_base_topic: str
+  share_folder: str
+  keep_files: int(1,365)

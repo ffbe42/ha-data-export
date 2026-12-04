@@ -1,6 +1,52 @@
 # ha-data-export: data export from Home Assistant
 
-A Home Assistant app that is meant to write a fixed, filtered export to a network share, so that the data can be analysed on another computer. So far there is only the test app.
+A Home Assistant app that writes a fixed, filtered export to a network share, so that the data can be analysed on another computer. The repository holds the export app and the test app that came before it.
+
+## Export app "HA Data Export" (not yet run in Home Assistant)
+Folder `ha_data_export/`. It runs once per start and writes one new JSON file `ha-export-<UTC time>Z.json` to the network share (see "Network share" below). After a complete export it keeps the newest `keep_files` export files and deletes older ones; other files stay.
+
+| In the export | Fields |
+|---|---|
+| Header | schema version, time, versions, counts (also of what was left out and replaced), error types, number of dashboards |
+| Floors, areas | ID, name, aliases, floor, labels |
+| Devices | registry ID, name, area, labels, integration and its title, Zigbee2MQTT kind, parent device, disabled, reachable, manufacturer, model, model ID, Zigbee2MQTT description |
+| Entities | entity ID, name, aliases, device, area, labels, platform, category, disabled, hidden, available; battery level or "battery low" |
+| Labels | ID, name, description, assignments |
+| Zigbee2MQTT groups | group ID, name, description, members (registry device ID, endpoint) |
+| Scenes | entity ID, name, area, platform, switched entities and where this comes from (Home Assistant, Zigbee2MQTT, unknown) |
+| Automations | entity ID, name, description, on/off/unavailable, configuration readable, currently not provided by an integration |
+
+- **Not in the export:** entities of the domains `person` and `zone`, current values (except battery and the state of automations), history and time stamps, the contents of automations (except the description), scripts and dashboards, network and hardware addresses, serial numbers, `unique_id`, `identifiers`, configuration URLs, pictures, icons, access tokens, firmware versions.
+- **Replaced in all text:** every entry of `redact_names` (any case, with or without separators, umlauts also written out or without dots) and whatever looks like a URL, e-mail, MAC, Zigbee or IP address. Addresses become numbered placeholders such as `[mac-1]`; the same address gets the same number within one file.
+- **Not caught:** anything else in free text, for example a phone number or a postal address, host names without `http://` or `www.`, e-mail addresses already turned into an entity ID (`..._example_com`), and MAC addresses without separators that consist of digits only.
+- **Replaced too much:** a short entry in `redact_names` also replaces parts of longer words, and four short numbers in a row (`_1_2_3_4`) count as an IP address.
+- A label that appears unused may still be used inside an automation, script or dashboard.
+- The log contains only counts, version numbers and error types.
+
+| Option | Meaning |
+|---|---|
+| `redact_names` | names to replace, for example a family name. Enter them **with** umlauts and accents; the other spellings are derived from that, not the other way round. **Empty: the app writes nothing** |
+| `exclude_integrations` | integration domains whose devices and entities are left out; with `mqtt` also the Zigbee2MQTT groups |
+| `z2m_base_topic` | Zigbee2MQTT base topic |
+| `share_folder` | name of the network storage below `/share` |
+| `keep_files` | number of export files to keep |
+
+| Reads | How |
+|---|---|
+| Core version, states, floor, area, label, device and entity registry, integrations, automations, list of dashboards | WebSocket access of the app (`homeassistant_api`) |
+| Zigbee2MQTT version, groups and devices | MQTT, subscribes only to `bridge/info`, `bridge/groups` and `bridge/devices`, publishes nothing |
+| Versions of Supervisor and OS | `GET http://supervisor/info` |
+
+The rights are those of the test app below: the token counts as administrator and the app can write all of `/share`. Only the code limits what it does. Read it before you install it.
+
+**Exit:** if Home Assistant or the share fails, nothing is written. If only a part is missing (Zigbee2MQTT, Supervisor, aliases, dashboards), the file is written, lists the missing part under `errors`, and the app still ends with an error.
+
+**Starting it:** by hand, or from an automation or dashboard button with the action `hassio.app_start` and the app's slug (not tried yet).
+
+Self-check with made-up data, without Home Assistant:
+```bash
+python3 -B ha-data-export-selfcheck.py
+```
 
 ## Test app "HA Data Export Test" (stages 1 and 2)
 Folder `ha_data_export_test/`. It runs once and exits: it reads Home Assistant (stage 1) and writes a small test file to a network share (stage 2, since 0.2.0). The app log contains only counts, version numbers, yes/no, file system types and error types, no names, IDs or contents.
@@ -22,7 +68,7 @@ Folder `ha_data_export_test/`. It runs once and exits: it reads Home Assistant (
 - **The app can read and write all of `/share`** (`map: share`), including other network storage of usage "Share". Home Assistant offers no way to map a single subfolder. Only the code limits the app to the one folder.
 - If the folder is missing or not a network mount, the app writes nothing and never creates the folder.
 
-## Network share for the test app (stage 2)
+## Network share for both apps
 1. Create a share on your NAS that is used for nothing else, with one user that may read and write it (for Home Assistant) and one that may only read it (for the computer that analyses the data).
 2. In Home Assistant, add it as network storage with usage "Share" and the name `ha_data_export`, or set the app option `share_folder` to your name.
 3. Home Assistant keeps the password of the network storage, and it is part of Home Assistant backups. Use the dedicated user and encrypted backups.
