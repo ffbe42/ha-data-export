@@ -49,6 +49,9 @@ ENTITIES = [
     entity("scene.single", platform="mqtt", unique_id=f"{IEEE}_scene_3_{TOPIC}"),
     entity("scene.foreign", platform="mqtt", unique_id="something else"),
     entity("scene.own", platform="homeassistant"),
+    entity("light.hue_room", device_id=GROUP, platform="hue"),
+    entity("scene.hue", device_id=GROUP, platform="hue"),
+    entity("scene.hue_without_group", platform="hue"),
     entity("automation.ok", platform="automation"),
     entity("automation.gone", platform="automation"),
     entity("automation.off_by_user", platform="automation", disabled_by="user"),
@@ -63,6 +66,10 @@ STATES = [
     state("scene.single", HIDDEN),
     state("scene.foreign", HIDDEN),
     state("scene.own", HIDDEN, entity_id=["light.hall_mustermann", "person.someone"]),
+    state("light.hue_room", "on", is_hue_group=True, entity_id=["light.hall_mustermann", "light.missing"],
+          lights=[HIDDEN], hue_scenes=[HIDDEN]),
+    state("scene.hue", HIDDEN, group_name=HIDDEN),
+    state("scene.hue_without_group", HIDDEN),
     state("automation.ok", "on", last_triggered=HIDDEN),
     state("automation.gone", "unavailable", restored=True),
     state("person.someone", HIDDEN),
@@ -100,7 +107,7 @@ GROUPS = [{"id": 1, "friendly_name": f"Group {SURNAME}", "description": "see htt
            "members": [{"ieee_address": IEEE, "endpoint": 1}, {"ieee_address": IEEE_2, "endpoint": 1}]}]
 Z2M_DEVICES = [
     {"ieee_address": IEEE, "network_address": HIDDEN, "friendly_name": HIDDEN,
-     "description": "Lamp", "endpoints": {"1": {"scenes": [{"id": 2}, {"id": 3}], "bindings": [HIDDEN]}}},
+     "description": "Lamp", "endpoints": {"1": {"scenes": [{"id": 3}], "bindings": [HIDDEN]}}},
     {"ieee_address": IEEE_2, "endpoints": {"1": {"scenes": []}}},
 ]
 
@@ -263,7 +270,7 @@ def check_content(data):
     counts = data["counts"]
     expect(counts["dashboards"] == 2 and counts["devices"] == 3, str(counts))
     expect(counts["excluded"] == {"entities_by_domain": 2, "devices_by_integration": 1,
-                                  "entities_by_integration": 1, "scene_members": 1}, str(counts))
+                                  "entities_by_integration": 1, "scene_members": 2}, str(counts))
     entities = by("entities")
     lamp = entities["light.hall_[name]"]
     expect(lamp["name"] == "Hall [name]" and lamp["aliases"] == ["Second name"], str(lamp))
@@ -286,6 +293,10 @@ def check_content(data):
     expect(sorted(scenes["scene.group"]) ==
            ["area_id", "entity_id", "entity_ids", "name", "platform", "source"], "scene fields")
     expect(scenes["scene.single"]["source"] == "zigbee2mqtt_device", "device scene")
+    expect(scenes["scene.single"]["entity_ids"] == ["light.hall_[name]"], "device scene lights")
+    expect(scenes["scene.hue"]["source"] == "hue_group"
+           and scenes["scene.hue"]["entity_ids"] == ["light.hall_[name]"], str(scenes["scene.hue"]))
+    expect(scenes["scene.hue_without_group"]["source"] == "unknown", "hue scene without group")
     expect(scenes["scene.foreign"]["source"] == "unknown", "foreign scene")
     expect(scenes["scene.own"]["entity_ids"] == ["light.hall_[name]"], "own scene")
     automations = by("automations")

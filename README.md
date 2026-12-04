@@ -2,7 +2,7 @@
 
 A Home Assistant app that writes a fixed, filtered export to a network share, so that the data can be analysed on another computer. The repository holds the export app and the test app that came before it.
 
-## Export app "HA Data Export" (not yet run in Home Assistant)
+## Export app "HA Data Export"
 Folder `ha_data_export/`. It runs once per start and writes one new JSON file `ha-export-<UTC time>Z.json` to the network share (see "Network share" below). After a complete export it keeps the newest `keep_files` export files and deletes older ones; other files stay.
 
 | In the export | Fields |
@@ -13,7 +13,7 @@ Folder `ha_data_export/`. It runs once per start and writes one new JSON file `h
 | Entities | entity ID, name, aliases, device, area, labels, platform, category, disabled, hidden, available; battery level or "battery low" |
 | Labels | ID, name, description, assignments |
 | Zigbee2MQTT groups | group ID, name, description, members (registry device ID, endpoint) |
-| Scenes | entity ID, name, area, platform, switched entities and where this comes from (Home Assistant, Zigbee2MQTT, unknown) |
+| Scenes | entity ID, name, area, platform, entities and where this comes from: the members of a Home Assistant scene; all lights of the Zigbee2MQTT device, or of every device in the group; the lights of the Hue room or zone; unknown. For Zigbee2MQTT and Hue it is not known whether the scene switches every one of them |
 | Automations | entity ID, name, description, on/off/unavailable, configuration readable, currently not provided by an integration |
 
 - **Not in the export:** entities of the domains `person` and `zone`, current values (except battery and the state of automations), history and time stamps, the contents of automations (except the description), scripts and dashboards, network and hardware addresses, serial numbers, `unique_id`, `identifiers`, configuration URLs, pictures, icons, access tokens, firmware versions.
@@ -81,8 +81,11 @@ Only versions with a successful run are listed here.
 | Test app 0.1.0 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
 | Test app 0.1.1 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
 | Test app 0.2.0 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
+| Export app 0.1.0 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
 
-Tested: installation from the repository URL, image build, updates and runs with all checks passed. With 0.2.0 also: nothing written while the network storage was missing, and with a CIFS network storage the test file written, then replaced, and read with a read-only user from another computer. Not tested: a share that becomes unreachable, replacing the file while it is being read, NFS. The versions of the MQTT broker and of the file server are not read by the app.
+With export app 0.1.0: installed, one complete export written to a CIFS network storage and read from another computer. The Zigbee2MQTT group scenes came without lights, and Hue scenes had no source; 0.1.1 changes both and has not run in Home Assistant yet.
+
+Test app tested: installation from the repository URL, image build, updates and runs with all checks passed. With 0.2.0 also: nothing written while the network storage was missing, and with a CIFS network storage the test file written, then replaced, and read with a read-only user from another computer. Not tested: a share that becomes unreachable, replacing the file while it is being read, NFS. The versions of the MQTT broker and of the file server are not read by the app.
 
 ## Installing, updating and removing the test app
 - **Install:** in the Home Assistant app store, add `https://github.com/ffbe42/ha-data-export` as a repository, install "HA Data Export Test", start it once and read its log. Afterwards it shows as stopped; that is expected.

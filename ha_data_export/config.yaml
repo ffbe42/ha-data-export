@@ -1,5 +1,5 @@
 name: HA Data Export
-version: "0.1.0"
+version: "0.1.1"
 slug: ha_data_export
 description: Writes a filtered inventory of Home Assistant (devices, entities, groups, scenes) as JSON to a network share. Runs once per start.
 arch:

@@ -23,7 +23,7 @@ import unicodedata
 import urllib.request
 
 # Keep equal to "version" in config.yaml (checked by the self-check).
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 SCHEMA_VERSION = 1
 WS_URL = "ws://supervisor/core/websocket"
 MQTT_SERVICE_URL = "http://supervisor/services/mqtt"
@@ -259,18 +259,18 @@ def reachability(availability):
     return "partly" if any(availability) else "no"
 
 
-def stored_scene(z2m_device, endpoint, scene_id):
-    """Whether bridge/devices lists the scene on this endpoint; None if unknown."""
-    if not z2m_device:
+def hue_group_members(device_id, registry, states):
+    """Member lights of the Hue room or zone that is this device; None if not known."""
+    if not device_id:
         return None
-    endpoints = z2m_device.get("endpoints") or {}
-    if endpoint is None:
-        chosen = list(endpoints.values())
-    else:
-        chosen = [endpoints[str(endpoint)]] if str(endpoint) in endpoints else []
-    if not chosen:
-        return None
-    return any(s.get("id") == scene_id for e in chosen for s in e.get("scenes") or [])
+    for entity_id, entry in registry.items():
+        if entry.get("device_id") != device_id or domain_of(entity_id) != "light":
+            continue
+        attributes = (states.get(entity_id) or {}).get("attributes") or {}
+        members = attributes.get("entity_id")
+        if attributes.get("is_hue_group") and isinstance(members, list) and members:
+            return members
+    return None
 
 
 def build_export(raw, options):
@@ -398,16 +398,12 @@ def build_export(raw, options):
     for item in entities:
         if item["device_id"] and domain_of(item["entity_id"]) == "light":
             lights.setdefault(item["device_id"], []).append(item["entity_id"])
-    scene_id_pattern = re.compile(r"(0x[0-9a-fA-F]{16}|[0-9]+)_scene_([0-9]+)_" + re.escape(topic))
+    scene_id_pattern = re.compile(r"(0x[0-9a-fA-F]{16}|[0-9]+)_scene_[0-9]+_" + re.escape(topic))
 
-    def switched_lights(members, scene_id):
-        """Light entities of the (address, endpoint) pairs, without those known not to store the scene."""
-        found = set()
-        for ieee, endpoint in members:
-            ieee = str(ieee).lower()
-            if stored_scene(z2m_devices.get(ieee), endpoint, scene_id) is not False:
-                found.update(lights.get(ieee_to_device.get(ieee), []))
-        return sorted(found)
+    def lights_of(addresses):
+        """Light entities of the Zigbee2MQTT devices with these addresses."""
+        return sorted({light for ieee in addresses
+                       for light in lights.get(ieee_to_device.get(str(ieee).lower()), [])})
 
     scenes = []
     for item in entities:
@@ -417,23 +413,27 @@ def build_export(raw, options):
         attributes = (states.get(entity_id) or {}).get("attributes") or {}
         scene = {"entity_id": entity_id, "name": item["name"], "area_id": item["area_id"],
                  "platform": item["platform"], "source": "unknown", "entity_ids": []}
-        listed = attributes.get("entity_id")
         match = scene_id_pattern.fullmatch(str((registry.get(entity_id) or {}).get("unique_id")))
-        if item["platform"] in ("homeassistant", None) and isinstance(listed, list) and listed:
-            scene["source"] = "home_assistant"
+        listed = None
+        if item["platform"] in ("homeassistant", None):
+            listed, source_name = attributes.get("entity_id"), "home_assistant"
+        elif item["platform"] == "hue":
+            listed, source_name = hue_group_members(item["device_id"], registry, states), "hue_group"
+        if isinstance(listed, list) and listed:
+            scene["source"] = source_name
             scene["entity_ids"] = sorted(m for m in listed if m in exported)
             excluded["scene_members"] += len(listed) - len(scene["entity_ids"])
         elif item["platform"] == "mqtt" and match:
-            key, scene_id = match.group(1), int(match.group(2))
+            # Zigbee2MQTT does not tell which members of a group stored a scene.
+            key = match.group(1)
             if key.lower().startswith("0x"):
                 if key.lower() in z2m_devices:
                     scene["source"] = "zigbee2mqtt_device"
-                    scene["entity_ids"] = switched_lights([(key, None)], scene_id)
+                    scene["entity_ids"] = lights_of([key])
             elif int(key) in z2m_groups:
                 scene["source"] = "zigbee2mqtt_group"
-                scene["entity_ids"] = switched_lights(
-                    [(m.get("ieee_address"), m.get("endpoint"))
-                     for m in z2m_groups[int(key)].get("members") or []], scene_id)
+                scene["entity_ids"] = lights_of(
+                    m.get("ieee_address") for m in z2m_groups[int(key)].get("members") or [])
         scenes.append(scene)
 
     automations = []
