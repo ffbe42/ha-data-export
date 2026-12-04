@@ -1,0 +1,17 @@
+name: HA Data Export Test
+version: "0.1.0"
+slug: ha_data_export_test
+description: Checks which data the export app can read. Writes only counts and version numbers to the log.
+arch:
+  - amd64
+  - aarch64
+startup: once
+boot: manual
+init: false
+homeassistant_api: true
+services:
+  - mqtt:want
+options:
+  z2m_base_topic: zigbee2mqtt
+schema:
+  z2m_base_topic: str
