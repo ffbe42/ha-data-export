@@ -41,7 +41,7 @@ The rights are those of the test app below: the token counts as administrator an
 
 **Exit:** if Home Assistant or the share fails, nothing is written. If only a part is missing (Zigbee2MQTT, Supervisor, aliases, dashboards), the file is written, lists the missing part under `errors`, and the app still ends with an error.
 
-**Starting it:** by hand, or from an automation or dashboard button with the action `hassio.app_start` and the app's slug (not tried yet).
+**Starting it:** by hand, or from an automation with the action `hassio.app_start` and the app's slug. A dashboard button can trigger that automation.
 
 Self-check with made-up data, without Home Assistant:
 ```bash
@@ -84,7 +84,7 @@ Only versions with a successful run are listed here.
 | Export app 0.1.0 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
 | Export app 0.1.1 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
 
-With export app 0.1.0: installed, one complete export written to a CIFS network storage and read from another computer. The Zigbee2MQTT group scenes came without lights, and Hue scenes had no source. With 0.1.1: updated, a complete export, Zigbee2MQTT group scenes and Hue scenes with their lights, and a second file beside the first. Not tested: starting from an automation, removing old exports, a share that becomes unreachable.
+With export app 0.1.0: installed, one complete export written to a CIFS network storage and read from another computer. The Zigbee2MQTT group scenes came without lights, and Hue scenes had no source. With 0.1.1: updated, a complete export, Zigbee2MQTT group scenes and Hue scenes with their lights, and a second file beside the first. Also with 0.1.1: started by an automation with `hassio.app_start`, triggered from a dashboard; a complete export and a new file on the share. Not tested: a start by a time trigger, removing old exports, a share that becomes unreachable.
 
 Test app tested: installation from the repository URL, image build, updates and runs with all checks passed. With 0.2.0 also: nothing written while the network storage was missing, and with a CIFS network storage the test file written, then replaced, and read with a read-only user from another computer. Not tested: a share that becomes unreachable, replacing the file while it is being read, NFS. The versions of the MQTT broker and of the file server are not read by the app.
 
