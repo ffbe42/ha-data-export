@@ -21,12 +21,13 @@ Only versions with a successful run are listed here.
 | App version | Home Assistant Core | Supervisor | Home Assistant OS | Zigbee2MQTT | Python packages | Tested on |
 |---|---|---|---|---|---|---|
 | Test app 0.1.0 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
+| Test app 0.1.1 | 2026.11.3 | 2026.12.0 | 18.4 | 2.14.4 | aiohttp 3.14.5, paho-mqtt 2.2.0 | 2026-12-04 |
 
-Tested: installation from the repository URL, image build and one run with all checks passed. Version 0.1.1 (pinned packages, minimum Core version) has not been run yet. The MQTT broker version is not read by the app.
+Tested: installation from the repository URL, image build, update to 0.1.1 and runs with all checks passed. The MQTT broker version is not read by the app.
 
 ## Installing, updating and removing the test app
 - **Install:** in the Home Assistant app store, add `https://github.com/ffbe42/ha-data-export` as a repository, install "HA Data Export Test", start it once and read its log. Afterwards it shows as stopped; that is expected.
-- **Update:** reload the app store, then update the app (not tried yet).
+- **Update:** reload the app store, then update the app.
 - **Remove:** uninstall the app and remove the repository (not tried yet).
 
 ## Self-check of the test app without Home Assistant
