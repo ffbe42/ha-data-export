@@ -6,6 +6,8 @@ WebSocket connection, Supervisor queries, MQTT and the image are not checked.
 """
 
 import asyncio
+import datetime
+import errno
 import importlib.util
 import json
 import pathlib
@@ -69,6 +71,77 @@ def expect(condition, what):
         sys.exit(1)
 
 
+def mount_line(path, kind):
+    return f"36 35 0:44 / {path} rw,relatime shared:1 - {kind} //{SECRET} rw\n"
+
+
+async def check_share(root):
+    folder = root / "export"
+    lines = []
+
+    async def run(table):
+        lines.clear()
+        report = app.Report(lines.append)
+        await app.run_share_checks(lambda: "export", report, str(root), lambda: table)
+        expect(SECRET not in "\n".join(lines), "name in the share log")
+        return report, "\n".join(lines)
+
+    report, text = await run("")
+    expect(len(report.failed) == 2 and "folder missing" in text, text)
+    expect(not folder.exists(), "missing folder was created")
+
+    folder.mkdir()
+
+    def unreachable(*_):
+        raise OSError(errno.EHOSTDOWN, SECRET)
+
+    original, app.os.stat = app.os.stat, unreachable
+    try:
+        report, text = await run("")
+    finally:
+        app.os.stat = original
+    expect("OSError (EHOSTDOWN)" in text and "folder missing" not in text, text)
+
+    for table, part in (("", "not a mount"),
+                        (mount_line(folder, "autofs"), "(autofs)"),
+                        (mount_line(folder, "ext4"), "(ext4)"),
+                        (mount_line(root, "cifs"), "not a mount"),
+                        (mount_line(folder, "cifs") + mount_line(folder, "ext4"), "(ext4)")):
+        report, text = await run(table)
+        expect(len(report.failed) == 2 and part in text, text)
+        expect(not list(folder.iterdir()), "wrote without a network share")
+
+    table = mount_line(folder, "autofs") + mount_line(folder, "cifs")
+    for part in ("new file", "replaced the earlier file"):
+        report, text = await run(table)
+        expect(not report.failed and part in text, text)
+    expect([p.name for p in folder.iterdir()] == [app.TEST_FILE], "unexpected files")
+    written = json.loads((folder / app.TEST_FILE).read_text(encoding="utf-8"))
+    expect(sorted(written) == ["app", "app_version", "written_at"], "test file fields")
+
+    def refuse(*_):
+        raise PermissionError(errno.EACCES, SECRET)
+
+    original, app.os.replace = app.os.replace, refuse
+    try:
+        report, text = await run(table)
+    finally:
+        app.os.replace = original
+    expect("PermissionError (EACCES)" in text, text)
+    expect([p.name for p in folder.iterdir()] == [app.TEST_FILE], "temporary file left")
+
+    options = root / "options.json"
+    options.write_text(json.dumps({"share_folder": "ha_data_export"}), encoding="utf-8")
+    expect(app.read_share_folder(options) == "ha_data_export", "share_folder")
+    for bad in ("", "..", "a/b", "/share", "a b"):
+        options.write_text(json.dumps({"share_folder": bad}), encoding="utf-8")
+        try:
+            app.read_share_folder(options)
+        except ValueError:
+            continue
+        expect(False, f"share_folder accepted: {bad!r}")
+
+
 async def main():
     lines = []
     report = app.Report(lines.append)
@@ -129,6 +202,9 @@ async def main():
             except ValueError:
                 continue
             expect(False, f"base_topic accepted: {bad!r}")
+        await check_share(pathlib.Path(folder))
+    config = source.with_name("config.yaml").read_text(encoding="utf-8")
+    expect(f'version: "{app.APP_VERSION}"' in config, "APP_VERSION differs from config.yaml")
     print("OK: self-check passed")
 
 

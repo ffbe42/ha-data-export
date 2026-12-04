@@ -1,22 +1,35 @@
-"""HA Data Export Test (stage 1): checks what the app can read in Home Assistant.
+"""HA Data Export Test (stages 1 and 2): checks what the app can read in Home
+Assistant and whether it can write to the network share.
 
-Read only. The log gets nothing but counts, version numbers, yes/no and error
-types, never names, IDs, contents or credentials.
+Home Assistant is only read. The one thing written is a small test file on the
+network share. The log gets nothing but counts, version numbers, yes/no, file
+system types and error types, never names, IDs, contents or credentials.
 """
 
 import asyncio
+import datetime
+import errno
 import importlib.metadata
 import json
 import os
+import pathlib
 import re
+import stat
 import sys
 import threading
 import urllib.request
 
+# Keep equal to "version" in config.yaml (checked by the self-check).
+APP_VERSION = "0.2.0"
 WS_URL = "ws://supervisor/core/websocket"
 MQTT_SERVICE_URL = "http://supervisor/services/mqtt"
 SUPERVISOR_INFO_URL = "http://supervisor/info"
 OPTIONS_FILE = "/data/options.json"
+SHARE_ROOT = "/share"
+MOUNT_TABLE = "/proc/self/mountinfo"
+NETWORK_FILE_SYSTEMS = ("cifs", "smb3", "nfs", "nfs4")
+TEST_FILE = "ha-data-export-test.json"
+TEMP_FILE = ".ha-data-export-test.tmp"
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 REQUEST_TIMEOUT = 30
 MQTT_TIMEOUT = 15
@@ -41,7 +54,15 @@ def describe_error(error):
         return f"HA error {error.code}"
     if isinstance(error, MqttError):
         return f"MQTT: {error}"
+    if isinstance(error, ShareError):
+        return f"share: {error}"
+    if isinstance(error, OSError) and error.errno in errno.errorcode:
+        return f"{type(error).__name__} ({errno.errorcode[error.errno]})"
     return type(error).__name__
+
+
+class ShareError(Exception):
+    """Network share failure. The text is always one of the fixed texts below."""
 
 
 class Report:
@@ -301,8 +322,97 @@ def read_base_topic(path=OPTIONS_FILE):
     return topic
 
 
+def read_share_folder(path=OPTIONS_FILE):
+    with open(path, encoding="utf-8") as file:
+        name = json.load(file)["share_folder"]
+    # One plain folder name below /share, as Home Assistant allows for network storage.
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", name):
+        raise ValueError()
+    return name
+
+
+def file_system_type(mount_table, path):
+    """File system type of the last mount on exactly this path, or None."""
+    found = None
+    for line in mount_table.splitlines():
+        before, separator, after = line.partition(" - ")
+        fields = before.split()
+        if separator and len(fields) > 4 and fields[4] == str(path) and after.split():
+            found = after.split()[0]
+    return found
+
+
+def read_mount_table():
+    with open(MOUNT_TABLE, encoding="utf-8", errors="replace") as file:
+        return file.read()
+
+
+def require_network_share(folder, mount_table=read_mount_table):
+    """Raises unless the folder is a mounted network share. Never creates it."""
+    try:  # other errors, e.g. of an unreachable share, keep their error code
+        mode = os.stat(folder).st_mode
+    except FileNotFoundError:
+        mode = 0
+    if not stat.S_ISDIR(mode):
+        raise ShareError("folder missing, no network storage with this name")
+    with os.scandir(folder) as entries:  # opening it triggers an automount
+        next(entries, None)
+    kind = file_system_type(mount_table(), folder)
+    if kind is None:
+        raise ShareError("not a mount, nothing written")
+    if kind not in NETWORK_FILE_SYSTEMS:
+        shown = kind if re.fullmatch(r"[a-z0-9._-]{1,20}", kind) else "unknown"
+        raise ShareError(f"not a network file system ({shown}), nothing written")
+    return kind
+
+
+def write_test_file(folder, now):
+    """Writes a temporary file, renames it onto the test file and reads it back."""
+    folder = pathlib.Path(folder)
+    target, temporary = folder / TEST_FILE, folder / TEMP_FILE
+    content = json.dumps({"app": "ha-data-export-test", "app_version": APP_VERSION,
+                          "written_at": now.isoformat(timespec="seconds")}) + "\n"
+    replaced = target.exists()
+    try:
+        with open(temporary, "w", encoding="utf-8") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, target)
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass  # do not hide the first error
+    if target.read_text(encoding="utf-8") != content:
+        raise ShareError("file read back differs")
+    return "written and read back, " + ("replaced the earlier file" if replaced else "new file")
+
+
+async def run_share_checks(folder_name, report, root=SHARE_ROOT, mount_table=read_mount_table):
+    """folder_name() returns the folder below root. Writes only if it is a network share."""
+    usable = []
+
+    async def check_mount():
+        folder = os.path.join(root, folder_name())
+        kind = require_network_share(folder, mount_table)
+        usable.append(folder)
+        return kind
+
+    await report.check("Network share mounted", check_mount)
+    if not usable:
+        report.fail("Network share test file", "share: skipped, nothing written")
+        return
+
+    async def check_write():
+        return write_test_file(usable[0], datetime.datetime.now(datetime.timezone.utc))
+
+    await report.check("Network share test file", check_write)
+
+
 async def main():
-    print("HA Data Export Test, stage 1 (read only, counts and versions only)")
+    print(f"HA Data Export Test {APP_VERSION}, stages 1 and 2 "
+          "(reads Home Assistant, writes one test file to the network share)")
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
         print("NO   Start: SUPERVISOR_TOKEN missing (is the app running in Home Assistant?)")
@@ -337,6 +447,8 @@ async def main():
         return summarize_groups(read_z2m("groups"))
 
     await report.check("Zigbee2MQTT groups via MQTT", check_groups)
+
+    await run_share_checks(read_share_folder, report)
 
     print("--- Result ---")
     if report.failed:
