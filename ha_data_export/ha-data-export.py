@@ -21,10 +21,11 @@ import sys
 import threading
 import unicodedata
 import urllib.request
+import zoneinfo
 
 # Keep equal to "version" in config.yaml (checked by the self-check).
-APP_VERSION = "0.1.1"
-SCHEMA_VERSION = 1
+APP_VERSION = "0.2.0"
+SCHEMA_VERSION = 2
 WS_URL = "ws://supervisor/core/websocket"
 MQTT_SERVICE_URL = "http://supervisor/services/mqtt"
 SUPERVISOR_INFO_URL = "http://supervisor/info"
@@ -35,6 +36,17 @@ NETWORK_FILE_SYSTEMS = ("cifs", "smb3", "nfs", "nfs4")
 FILE_PATTERN = re.compile(r"ha-export-\d{8}-\d{6}Z\.json")
 TEMP_FILE = ".ha-export.tmp"
 EXCLUDED_DOMAINS = ("person", "zone")
+# What may be referenced by an automation or script, by the key that names it.
+ID_KEYS = {"device_id": "device_ids", "area_id": "area_ids", "floor_id": "floor_ids",
+           "label_id": "label_ids"}
+REFERENCE_KINDS = ("entity_ids", *ID_KEYS.values())
+# Keys whose value may be a number or time, or the ID of an entity that holds one.
+VALUE_OR_ENTITY_KEYS = ("above", "below", "at", "after", "before")
+# Actions of the script integration itself; every other script.<name> calls one script.
+SCRIPT_SERVICES = ("reload", "toggle", "turn_off", "turn_on")
+ENTITY_ID_FORM = re.compile(r"(?=[0-9_]*[a-z])[a-z0-9_]+\.[a-z0-9_]+")
+ENTITY_ID_IN_TEMPLATE = re.compile(r"(?<![a-z0-9_])(?=([a-z0-9_]+\.[a-z0-9_]+))")
+REGISTRY_ID_FORM = re.compile(r"[0-9a-f]{32}")
 ENTRY_BATCH = 500
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 REQUEST_TIMEOUT = 30
@@ -191,6 +203,129 @@ class Redactor:
         return data
 
 
+# --- References of automations and scripts -----------------------------------
+
+class KnownIds:
+    """Every ID that exists in the registries or states. Only these can be referenced."""
+
+    def __init__(self, raw):
+        registry = raw["entities"]
+        self.entities = {e["entity_id"] for e in registry} | {s["entity_id"] for s in raw["states"]}
+        self.registry_ids = {e["id"]: e["entity_id"] for e in registry if e.get("id")}
+        # A script is called by its key (unique_id), which stays when the entity ID changes.
+        self.script_keys = {str(e.get("unique_id")): e["entity_id"] for e in registry
+                            if e.get("platform") == "script"}
+        self.ids = {"device_ids": {d["id"] for d in raw["devices"]},
+                    "area_ids": {a["area_id"] for a in raw["areas"]},
+                    "floor_ids": {f["floor_id"] for f in raw["floors"]},
+                    "label_ids": {entry["label_id"] for entry in raw["labels"]}}
+
+
+def is_template(text):
+    return "{{" in text or "{%" in text
+
+
+def listed_strings(value):
+    """The strings of a value that is one ID, a list of IDs or a comma separated text."""
+    if isinstance(value, str):
+        return [value] if is_template(value) else [v.strip() for v in value.split(",") if v.strip()]
+    if isinstance(value, list):
+        return [text for item in value for text in listed_strings(item)]
+    return []
+
+
+def references_of(config, known):
+    """Which known IDs a configuration names. Nothing else of the configuration is returned,
+    except targets in the form of an entity ID that does not exist (missing_entity_ids)."""
+    found = {kind: set() for kind in REFERENCE_KINDS}
+    in_templates, missing, incomplete = set(), set(), set()
+    in_event_data = False
+
+    def entity_target(value):
+        for text in listed_strings(value):
+            if is_template(text):
+                continue  # found by the template search
+            text = text.lower()
+            if text in ("all", "none"):
+                continue
+            if text in known.entities:
+                found["entity_ids"].add(text)
+            elif REGISTRY_ID_FORM.fullmatch(text):  # device automations use registry IDs
+                if text in known.registry_ids:
+                    found["entity_ids"].add(known.registry_ids[text])
+                else:
+                    incomplete.add("unresolved_id")
+            elif (not in_event_data and ENTITY_ID_FORM.fullmatch(text)
+                  and domain_of(text) not in EXCLUDED_DOMAINS):
+                missing.add(text)
+
+    def id_target(kind, value):
+        for text in listed_strings(value):
+            if is_template(text) or text in ("all", "none"):
+                continue
+            if text in known.ids[kind]:
+                found[kind].add(text)
+            else:
+                incomplete.add("unresolved_id")
+
+    def script_call(action):
+        domain, _, name = action.partition(".")
+        if domain != "script" or name in SCRIPT_SERVICES or is_template(action):
+            return
+        if name in known.script_keys:
+            found["entity_ids"].add(known.script_keys[name])
+        elif action in known.script_keys.values():
+            # The script with this entity ID has another key: there is no such action.
+            incomplete.add("unresolved_id")
+        else:
+            entity_target(action)
+
+    def walk(node, direct, event_data=False):
+        """direct is False below variables: there only templates count. Event data are
+        matched against known IDs, but never reported as missing."""
+        nonlocal in_event_data
+        in_event_data = event_data
+        if isinstance(node, str):
+            if is_template(node):
+                incomplete.add("template")
+                in_templates.update(m.group(1) for m in ENTITY_ID_IN_TEMPLATE.finditer(node)
+                                    if m.group(1) in known.entities)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item, direct, event_data)
+        elif isinstance(node, dict):
+            if direct:  # before the recursion below, which sets in_event_data anew
+                for key, value in node.items():
+                    if key in ("entity_id", "scene"):
+                        entity_target(value)
+                    elif key in ID_KEYS:
+                        id_target(ID_KEYS[key], value)
+                    elif key in VALUE_OR_ENTITY_KEYS:
+                        entity_target([t for t in listed_strings(value)
+                                       if ENTITY_ID_FORM.fullmatch(t.lower())])
+                    elif key in ("action", "service", "service_template") and isinstance(value, str):
+                        script_call(value)
+                        data = node.get("data") or node.get("data_template")
+                        if value == "scene.apply" and isinstance(data, dict):
+                            if isinstance(data.get("entities"), dict):
+                                entity_target(list(data["entities"]))
+            for key, value in node.items():
+                walk(value, direct and key not in ("variables", "trigger_variables"),
+                     event_data or key == "event_data")
+
+    # Texts about the item, input fields and blueprint inputs are not looked at.
+    walk({k: v for k, v in config.items()
+          if k not in ("alias", "description", "fields", "use_blueprint")}, True)
+    return {"references": {kind: sorted(values) for kind, values in found.items()},
+            "template_entity_ids": sorted(in_templates), "missing_entity_ids": sorted(missing),
+            "references_incomplete": sorted(incomplete)}
+
+
+def no_references():
+    return {"references": {kind: [] for kind in REFERENCE_KINDS}, "template_entity_ids": [],
+            "missing_entity_ids": [], "references_incomplete": []}
+
+
 # --- Building the export -----------------------------------------------------
 
 def domain_of(entity_id):
@@ -203,6 +338,19 @@ def text_or_none(value):
 
 def sorted_strings(values):
     return sorted(v for v in values or [] if isinstance(v, str) and v)
+
+
+def date_of(value, zone):
+    """Only the date of a time stamp, in the time zone of Home Assistant; else None."""
+    if zone is None or not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.datetime.fromisoformat(value)
+        if moment.tzinfo is None:
+            return None
+        return moment.astimezone(zone).date().isoformat()
+    except (ValueError, OverflowError):
+        return None
 
 
 def z2m_encoded_topic(topic):
@@ -278,7 +426,8 @@ def build_export(raw, options):
     topic = options["z2m_base_topic"]
     excluded_integrations = options["exclude_integrations"]
     excluded = {"entities_by_domain": 0, "devices_by_integration": 0,
-                "entities_by_integration": 0, "scene_members": 0}
+                "entities_by_integration": 0, "scene_members": 0, "references": 0}
+    zone = raw["time_zone"]
     entries = {e.get("entry_id"): e for e in raw["config_entries"]}
     states = {s["entity_id"]: s for s in raw["states"]}
 
@@ -321,10 +470,12 @@ def build_export(raw, options):
         if device_id and available is not None:
             availability.setdefault(device_id, []).append(available)
         aliases = (raw["entity_details"].get(entity_id) or {}).get("aliases")
+        own_name = text_or_none(entry.get("name")) or text_or_none(entry.get("original_name"))
         item = {
             "entity_id": entity_id,
-            "name": (text_or_none(attributes.get("friendly_name")) or text_or_none(entry.get("name"))
-                     or text_or_none(entry.get("original_name"))),
+            "registry_id": text_or_none(entry.get("id")),
+            "name": text_or_none(attributes.get("friendly_name")) or own_name,
+            "name_own": own_name,
             "aliases": sorted_strings(aliases),
             "device_id": device_id,
             "area_id": entry.get("area_id"),
@@ -334,6 +485,7 @@ def build_export(raw, options):
             "disabled_by": entry.get("disabled_by"),
             "hidden_by": entry.get("hidden_by"),
             "available": available,
+            "last_reported_date": date_of((state or {}).get("last_reported"), zone),
         }
         battery = battery_of(domain, state) if state else None
         if battery:
@@ -360,6 +512,7 @@ def build_export(raw, options):
             "integration": entry.get("domain"),
             "integration_title": text_or_none(entry.get("title")),
             "zigbee2mqtt": kind,
+            "zigbee2mqtt_group_id": key if kind == "group" else None,
             "parent_device_id": parent if parent in kept_device_ids else None,
             "disabled_by": device.get("disabled_by"),
             "reachable": reachability(availability.get(device["id"])),
@@ -412,7 +565,9 @@ def build_export(raw, options):
             continue
         attributes = (states.get(entity_id) or {}).get("attributes") or {}
         scene = {"entity_id": entity_id, "name": item["name"], "area_id": item["area_id"],
-                 "platform": item["platform"], "source": "unknown", "entity_ids": []}
+                 "platform": item["platform"], "source": "unknown", "entity_ids": [],
+                 "zigbee2mqtt_group_id": None, "zigbee2mqtt_device_id": None,
+                 "last_activated_date": date_of((states.get(entity_id) or {}).get("state"), zone)}
         match = scene_id_pattern.fullmatch(str((registry.get(entity_id) or {}).get("unique_id")))
         listed = None
         if item["platform"] in ("homeassistant", None):
@@ -429,40 +584,72 @@ def build_export(raw, options):
             if key.lower().startswith("0x"):
                 if key.lower() in z2m_devices:
                     scene["source"] = "zigbee2mqtt_device"
+                    scene["zigbee2mqtt_device_id"] = ieee_to_device.get(key.lower())
                     scene["entity_ids"] = lights_of([key])
             elif int(key) in z2m_groups:
                 scene["source"] = "zigbee2mqtt_group"
+                scene["zigbee2mqtt_group_id"] = int(key)
                 scene["entity_ids"] = lights_of(
                     m.get("ieee_address") for m in z2m_groups[int(key)].get("members") or [])
         scenes.append(scene)
 
-    automations = []
-    for item in entities:
+    exportable = {"entity_ids": set(exported), "device_ids": kept_device_ids}
+
+    def only_exported(kind, values):
+        """Drops references to what the options or the excluded domains keep out."""
+        if kind not in exportable:
+            return values
+        kept = [v for v in values if v in exportable[kind]]
+        excluded["references"] += len(values) - len(kept)
+        return kept
+
+    def configured(item):
+        """The fields that automations and scripts have in common."""
         entity_id = item["entity_id"]
-        if domain_of(entity_id) != "automation":
-            continue
-        state = states.get(entity_id)
-        result = raw["automation_configs"].get(entity_id) or {}
-        value = (state or {}).get("state")
-        automations.append({
+        state = states.get(entity_id) or {}
+        attributes = state.get("attributes") or {}
+        result = raw["configs"].get(entity_id) or {}
+        derived = result.get("derived") or no_references()
+        return {
             "entity_id": entity_id,
             "name": item["name"],
             "description": text_or_none(result.get("description")),
-            "state": value if value in ("on", "off", "unavailable") else None,
             "config_readable": result.get("readable"),
             "config_error": result.get("error"),
-            "not_provided": bool(((state or {}).get("attributes") or {}).get("restored")),
-        })
+            "not_provided": bool(attributes.get("restored")),
+            "last_triggered_date": date_of(attributes.get("last_triggered"), zone),
+            "references": {kind: only_exported(kind, values)
+                           for kind, values in derived["references"].items()},
+            "template_entity_ids": only_exported("entity_ids", derived["template_entity_ids"]),
+            "missing_entity_ids": derived["missing_entity_ids"],
+            "references_incomplete": derived["references_incomplete"],
+        }
+
+    automations, scripts = [], []
+    for item in entities:
+        domain = domain_of(item["entity_id"])
+        if domain == "automation":
+            value = (states.get(item["entity_id"]) or {}).get("state")
+            automations.append({**configured(item),
+                                "state": value if value in ("on", "off", "unavailable") else None})
+        elif domain == "script":
+            scripts.append({**configured(item), "available": item["available"]})
 
     redactor = Redactor(options["redact_names"])
     body = redactor.clean({
         "floors": floors, "areas": areas, "labels": labels, "devices": devices,
         "entities": entities, "zigbee2mqtt_groups": groups, "scenes": scenes,
-        "automations": automations,
+        "automations": automations, "scripts": scripts,
     })
     counts = {key: len(value) for key, value in body.items()}
     counts["dashboards"] = raw["dashboards"]
     counts["scenes_without_source"] = sum(1 for s in scenes if s["source"] == "unknown")
+    users = automations + scripts
+    counts["configs_not_readable"] = sum(1 for u in users if u["config_readable"] is False)
+    counts["references_incomplete"] = {
+        reason: sum(1 for u in users if reason in u["references_incomplete"])
+        for reason in ("template", "unresolved_id")}
+    counts["missing_entity_ids"] = sum(len(u["missing_entity_ids"]) for u in users)
     counts["excluded"] = excluded
     counts["redactions"] = redactor.counts
     header = {"schema_version": SCHEMA_VERSION, "created_at": raw["created_at"],
@@ -479,7 +666,12 @@ def count_dashboards(listed):
 
 async def collect_websocket(call, raw):
     """call(command_type, **params) returns the result field or raises HaError."""
-    raw["versions"]["core"] = clean_version((await call("get_config")).get("version"))
+    config = await call("get_config")
+    raw["versions"]["core"] = clean_version(config.get("version"))
+    try:  # dates are given in the time zone of Home Assistant
+        raw["time_zone"] = zoneinfo.ZoneInfo(config.get("time_zone"))
+    except Exception as error:
+        raw["errors"].append(f"time zone, no dates: {describe_error(error)}")
     # Without these there is no usable export: errors are not caught.
     raw["states"] = await call("get_states")
     raw["floors"] = await call("config/floor_registry/list")
@@ -498,22 +690,36 @@ async def collect_websocket(call, raw):
     except HaError as error:
         raw["errors"].append(f"entity aliases: {describe_error(error)}")
 
-    for state in raw["states"]:
-        entity_id = state["entity_id"]
-        if domain_of(entity_id) != "automation":
-            continue
-        try:
-            config = (await call("automation/config", entity_id=entity_id)).get("config") or {}
-            # The configuration holds triggers, actions and messages: keep the description only.
-            raw["automation_configs"][entity_id] = {"readable": True,
-                                                    "description": config.get("description")}
-        except HaError as error:
-            raw["automation_configs"][entity_id] = {"readable": False, "error": error.code}
+    await collect_configs(call, raw)
 
     try:
         raw["dashboards"] = count_dashboards(await call("lovelace/dashboards/list"))
     except HaError as error:
         raw["errors"].append(f"dashboards: {describe_error(error)}")
+
+
+async def collect_configs(call, raw):
+    """Reads the configuration of every automation and script. It holds triggers, actions and
+    messages: only the description and the derived references are kept."""
+    known = KnownIds(raw)
+    for state in raw["states"]:
+        entity_id = state["entity_id"]
+        domain = domain_of(entity_id)
+        if domain not in ("automation", "script"):
+            continue
+        try:
+            config = (await call(f"{domain}/config", entity_id=entity_id)).get("config") or {}
+        except HaError as error:
+            raw["configs"][entity_id] = {"readable": False, "error": error.code}
+            continue
+        result = {"readable": True}
+        try:
+            result["description"] = config.get("description")
+            result["derived"] = references_of(config, known)
+        except Exception as error:  # the error text could quote the configuration
+            result = {"readable": False, "error": "not_understood"}
+            raw["errors"].append(f"references: {type(error).__name__}")
+        raw["configs"][entity_id] = result
 
 
 async def read_websocket(token, raw):
@@ -633,7 +839,8 @@ def collect_other(raw, supervisor, z2m):
 
 def new_raw(now):
     return {"created_at": now.isoformat(timespec="seconds"), "errors": [],
-            "versions": {"app": APP_VERSION}, "entity_details": {}, "automation_configs": {},
+            "versions": {"app": APP_VERSION}, "entity_details": {}, "configs": {},
+            "time_zone": None,
             "z2m_groups": None, "z2m_devices": None, "dashboards": None}
 
 

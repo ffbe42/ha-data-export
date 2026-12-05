@@ -7,16 +7,31 @@ Folder `ha_data_export/`. It runs once per start and writes one new JSON file `h
 
 | In the export | Fields |
 |---|---|
-| Header | schema version, time, versions, counts (also of what was left out and replaced), error types, number of dashboards |
+| Header | schema version (2), time, versions, counts (also of what was left out and replaced), error types, number of dashboards |
 | Floors, areas | ID, name, aliases, floor, labels |
-| Devices | registry ID, name, area, labels, integration and its title, Zigbee2MQTT kind, parent device, disabled, reachable, manufacturer, model, model ID, Zigbee2MQTT description |
-| Entities | entity ID, name, aliases, device, area, labels, platform, category, disabled, hidden, available; battery level or "battery low" |
+| Devices | registry ID, name, area, labels, integration and its title, Zigbee2MQTT kind and group number, parent device, disabled, reachable, manufacturer, model, model ID, Zigbee2MQTT description |
+| Entities | entity ID, registry ID, name as shown, own part of the name (`name_own`), aliases, device, area, labels, platform, category, disabled, hidden, available, date of the last report; battery level or "battery low" |
 | Labels | ID, name, description, assignments |
 | Zigbee2MQTT groups | group ID, name, description, members (registry device ID, endpoint) |
-| Scenes | entity ID, name, area, platform, entities and where this comes from: the members of a Home Assistant scene; all lights of the Zigbee2MQTT device, or of every device in the group; the lights of the Hue room or zone; unknown. For Zigbee2MQTT and Hue it is not known whether the scene switches every one of them |
-| Automations | entity ID, name, description, on/off/unavailable, configuration readable, currently not provided by an integration |
+| Scenes | entity ID, name, area, platform, entities and where this comes from: the members of a Home Assistant scene; all lights of the Zigbee2MQTT device, or of every device in the group; the lights of the Hue room or zone; unknown. For Zigbee2MQTT and Hue it is not known whether the scene switches every one of them. Zigbee2MQTT group number or device of the scene; date of the last activation |
+| Automations | entity ID, name, description, on/off/unavailable, configuration readable, currently not provided by an integration, date of the last trigger, references (see below) |
+| Scripts | the same without on/off; available |
 
-- **Not in the export:** entities of the domains `person` and `zone`, current values (except battery and the state of automations), history and time stamps, the contents of automations (except the description), scripts and dashboards, network and hardware addresses, serial numbers, `unique_id`, `identifiers`, configuration URLs, pictures, icons, access tokens, firmware versions.
+### References of automations and scripts
+The app reads the configuration of every automation and script and keeps only the description and what is derived here. The configuration is neither written nor logged.
+
+| Field | Content |
+|---|---|
+| `references` | `entity_ids`, `device_ids`, `area_ids`, `floor_ids`, `label_ids` named directly: targets, triggers, conditions, `action: script.<name>`, `scene:` and the `entities` of `scene.apply`, an entity ID as `above`, `below`, `at`, `after` or `before`; registry IDs of device automations are translated. Not recognised: entity IDs under other keys of an action, for example `media_player_entity_id` or `snapshot_entities` |
+| `template_entity_ids` | existing entity IDs that appear in a template |
+| `missing_entity_ids` | targets in the form of an entity ID that does not exist (names replaced as everywhere) |
+| `references_incomplete` | `template`: there is a template, it may name more; `unresolved_id`: an ID of an entity, device, area, floor or label that is not in the registries, or `script.<name>` called by the entity ID of a script whose key differs |
+
+Only IDs that exist in the states or registries are written, except `missing_entity_ids`; event data never add to those. References to excluded entities and devices are left out and counted. Disabled steps count. A script calling another one is not followed: each has its own references. Variables, input fields and blueprint inputs are not read as references; if Home Assistant cannot fill in a blueprint, its references are missing without a mark. Empty references say nothing when `config_readable` is not `true`.
+
+### Left out and replaced
+- **Dates** are given without a time of day, in the time zone of Home Assistant. They show on which day, for example, a motion sensor or a phone last reported. After a restart of Home Assistant the date of the last report is probably the date of that start.
+- **Not in the export:** entities of the domains `person` and `zone`, current values (except battery and the state of automations), history, times of day, the contents of automations and scripts (except description and references; no template texts, messages, event types, MQTT topics, webhook IDs, schedules or blueprint paths) and of dashboards, network and hardware addresses, serial numbers, `unique_id`, `identifiers`, configuration URLs, pictures, icons, access tokens, firmware versions.
 - **Replaced in all text:** every entry of `redact_names` (any case, with or without separators, umlauts also written out or without dots) and whatever looks like a URL, e-mail, MAC, Zigbee or IP address. Addresses become numbered placeholders such as `[mac-1]`; the same address gets the same number within one file.
 - **Not caught:** anything else in free text, for example a phone number or a postal address, host names without `http://` or `www.`, e-mail addresses already turned into an entity ID (`..._example_com`), and MAC addresses without separators that consist of digits only.
 - **Replaced too much:** a short entry in `redact_names` also replaces parts of longer words, and four short numbers in a row (`_1_2_3_4`) count as an IP address.
@@ -33,13 +48,13 @@ Folder `ha_data_export/`. It runs once per start and writes one new JSON file `h
 
 | Reads | How |
 |---|---|
-| Core version, states, floor, area, label, device and entity registry, integrations, automations, list of dashboards | WebSocket access of the app (`homeassistant_api`) |
+| Core version and time zone, states, floor, area, label, device and entity registry, integrations, configuration of automations and scripts, list of dashboards | WebSocket access of the app (`homeassistant_api`) |
 | Zigbee2MQTT version, groups and devices | MQTT, subscribes only to `bridge/info`, `bridge/groups` and `bridge/devices`, publishes nothing |
 | Versions of Supervisor and OS | `GET http://supervisor/info` |
 
 The rights are those of the test app below: the token counts as administrator and the app can write all of `/share`. Only the code limits what it does. Read it before you install it.
 
-**Exit:** if Home Assistant or the share fails, nothing is written. If only a part is missing (Zigbee2MQTT, Supervisor, aliases, dashboards), the file is written, lists the missing part under `errors`, and the app still ends with an error.
+**Exit:** if Home Assistant or the share fails, nothing is written. If only a part is missing (Zigbee2MQTT, Supervisor, aliases, dashboards, the time zone and with it all dates, the references of a configuration), the file is written, lists the missing part under `errors`, and the app still ends with an error. As long as that lasts, no old exports are removed.
 
 **Starting it:** by hand, or from an automation with the action `hassio.app_start` and the app's slug. A dashboard button can trigger that automation.
 
